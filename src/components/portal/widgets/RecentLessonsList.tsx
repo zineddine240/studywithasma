@@ -4,6 +4,11 @@ import { SectionHeader } from "../shared/SectionHeader";
 import { StatusBadge } from "../shared/StatusBadge";
 import { createClient } from "@/utils/supabase/server";
 import Link from "next/link";
+import { enrichLessonsWithBunnyMetadata } from "@/lib/bunny-server";
+import {
+  buildCourseLessonsOrFilter,
+  getStudentCourseAccess,
+} from "@/lib/portal/recorded-lessons";
 
 export async function RecentLessonsList() {
   const supabase = await createClient();
@@ -11,48 +16,50 @@ export async function RecentLessonsList() {
     data: { user },
   } = await supabase.auth.getUser();
 
-  let enrolledCourseId = null;
-  let moduleIds: string[] = [];
-  if (user) {
-    const { data: profile } = await supabase.from("profiles").select("enrolled_course_id").eq("id", user.id).single();
-    enrolledCourseId = profile?.enrolled_course_id;
+  if (!user) return null;
 
-    if (enrolledCourseId) {
-      const { data: mods } = await supabase.from("modules").select("id").eq("course_id", enrolledCourseId);
-      moduleIds = (mods || []).map((m) => m.id);
-    }
+  const { enrolledCourseId, moduleIds } = await getStudentCourseAccess(
+    supabase,
+    user.id
+  );
+
+  if (!enrolledCourseId) {
+    return null;
   }
 
-  const query = supabase
+  const orFilter = buildCourseLessonsOrFilter(enrolledCourseId, moduleIds);
+
+  const { data: recentLessons } = await supabase
     .from("recorded_lessons")
-    .select(`
-      id, title, duration, created_at, course_id,
+    .select(
+      `
+      id, title, created_at, course_id,
+      video_provider, bunny_library_id, bunny_video_id, video_status,
       module:modules(name)
-    `)
+    `
+    )
+    .or(orFilter)
     .order("created_at", { ascending: false })
     .limit(3);
-
-  if (enrolledCourseId) {
-    const moduleFilter = moduleIds.length > 0 ? `module_id.in.(${moduleIds.join(',')})` : 'module_id.is.null';
-    query.or(`course_id.eq.${enrolledCourseId},${moduleFilter}`);
-  }
-
-  const { data: recentLessons } = await query;
 
   if (!recentLessons || recentLessons.length === 0) {
     return null;
   }
 
-  let progressMap = new Map();
-  if (user) {
-    const { data: progress } = await supabase
-      .from("lesson_progress")
-      .select("lesson_id, is_completed, progress_percent")
-      .eq("student_id", user.id);
+  const enrichedLessons = await enrichLessonsWithBunnyMetadata(recentLessons);
 
-    if (progress) {
-      progress.forEach((p) => progressMap.set(p.lesson_id, p));
-    }
+  const progressMap = new Map();
+  const { data: progress } = await supabase
+    .from("lesson_progress")
+    .select("lesson_id, is_completed, progress_percent")
+    .eq("student_id", user.id)
+    .in(
+      "lesson_id",
+      enrichedLessons.map((l) => l.id)
+    );
+
+  if (progress) {
+    progress.forEach((p) => progressMap.set(p.lesson_id, p));
   }
 
   return (
@@ -71,7 +78,7 @@ export async function RecentLessonsList() {
       </div>
 
       <div className="space-y-3">
-        {recentLessons.map((lesson) => {
+        {enrichedLessons.map((lesson) => {
           const p = progressMap.get(lesson.id);
           let status = "Not Started";
           if (p) {
@@ -81,8 +88,8 @@ export async function RecentLessonsList() {
 
           const moduleName = lesson.module
             ? Array.isArray(lesson.module)
-              ? lesson.module[0].name
-              : (lesson.module as any).name
+              ? lesson.module[0]?.name || "General"
+              : (lesson.module as any).name || "General"
             : "General";
 
           return (
@@ -100,9 +107,11 @@ export async function RecentLessonsList() {
                   <span className="text-[10px] font-bold text-primary bg-muted/30 px-2 py-0.5 rounded uppercase tracking-wide border border-border truncate">
                     {moduleName}
                   </span>
-                  <span className="text-xs text-muted-foreground font-semibold">
-                    {lesson.duration || "45 min"}
-                  </span>
+                  {lesson.resolvedDuration && (
+                    <span className="text-xs text-muted-foreground font-semibold">
+                      {lesson.resolvedDuration}
+                    </span>
+                  )}
                 </div>
                 <h4 className="font-bold text-foreground text-sm mb-2 truncate group-hover:text-primary transition-colors">
                   {lesson.title}

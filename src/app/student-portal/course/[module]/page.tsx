@@ -7,6 +7,7 @@ import { StatusBadge, StatusType } from "@/components/portal/shared/StatusBadge"
 import { ProgressBar } from "@/components/portal/shared/ProgressBar";
 import { notFound } from "next/navigation";
 import { format } from "date-fns";
+import { enrichLessonsWithBunnyMetadata } from "@/lib/bunny-server";
 
 export default async function ModulePage({ params }: { params: Promise<{ module: string }> }) {
   const resolvedParams = await params;
@@ -42,7 +43,7 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
 
   // Fetch related content
   const [
-    { data: lessons },
+    { data: rawLessons },
     { data: classes },
     { data: attachments }
   ] = await Promise.all([
@@ -50,6 +51,8 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
     supabase.from("live_classes").select("*").eq("module_id", moduleData.id).order("scheduled_at", { ascending: true }),
     supabase.from("module_attachments").select("*").eq("module_id", moduleData.id).order("created_at", { ascending: false }),
   ]);
+
+  const lessons = rawLessons ? await enrichLessonsWithBunnyMetadata(rawLessons) : [];
 
   // Fetch progress for lessons if user is logged in
   let progressMap = new Map();
@@ -148,9 +151,15 @@ export default async function ModulePage({ params }: { params: Promise<{ module:
                         </div>
                       </div>
                       <div className="mt-auto pt-4 flex items-center gap-4 text-xs font-medium text-muted-foreground">
-                        <span className="flex items-center gap-1.5">
-                          <Clock className="w-3.5 h-3.5" /> {lesson.duration || "45 min"}
-                        </span>
+                        {lesson.resolvedDuration ? (
+                          <span className="flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5" /> {lesson.resolvedDuration}
+                          </span>
+                        ) : (
+                          <span className="flex items-center gap-1.5">
+                            <Calendar className="w-3.5 h-3.5" /> {format(new Date(lesson.created_at), "MMM d, yyyy")}
+                          </span>
+                        )}
                       </div>
                     </PortalCard>
                   </Link>

@@ -3,14 +3,19 @@ import { Card } from "@/components/ui/card"
 import Link from 'next/link'
 import { PageHeader } from '@/components/admin/PageHeader'
 import { LessonsTableClient } from './LessonsTableClient'
+import { syncProcessingLessonsWithBunny } from '@/lib/bunny-server'
 
 export default async function RecordedLessonsPage() {
   const supabase = await createClient()
 
-  const { data: lessons } = await supabase
+  const { data: rawLessons } = await supabase
     .from('recorded_lessons')
-    .select('*, module:modules(name, course:courses(title))')
+    .select('*, course:courses(title), module:modules(name, course:courses(title))')
     .order('created_at', { ascending: false })
+
+  const lessons = rawLessons
+    ? await syncProcessingLessonsWithBunny(supabase, rawLessons)
+    : null
 
   return (
     <div className="space-y-6">

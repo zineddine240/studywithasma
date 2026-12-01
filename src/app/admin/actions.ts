@@ -2,6 +2,7 @@
 
 import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
+import { deleteBunnyVideo } from '@/lib/bunny-server'
 
 async function verifyAdminOrTeacher() {
   const supabase = await createClient()
@@ -219,15 +220,28 @@ export async function createLessonAction(formData: FormData) {
       payload.video_status = 'ready';
     }
 
-    const { error } = await supabase.from('recorded_lessons').insert(payload)
+    const { data: inserted, error } = await supabase
+      .from('recorded_lessons')
+      .insert(payload)
+      .select('id')
+      .single()
 
     if (error) throw error
 
     revalidatePath('/admin/lessons')
-    return { success: true }
+    revalidatePath('/student-portal/recorded-lessons')
+    return { success: true, id: inserted.id }
   } catch (error: any) {
     return { error: error.message || 'Failed to publish lesson' }
   }
+}
+
+function revalidateLessonPaths(id: string) {
+  revalidatePath('/admin/lessons')
+  revalidatePath(`/admin/lessons/${id}`)
+  revalidatePath(`/admin/lessons/${id}/edit`)
+  revalidatePath('/student-portal/recorded-lessons')
+  revalidatePath(`/student-portal/recorded-lessons/${id}`)
 }
 
 export async function updateLessonAction(id: string, formData: FormData) {
@@ -236,40 +250,148 @@ export async function updateLessonAction(id: string, formData: FormData) {
 
     const title = formData.get('title') as string
     const description = formData.get('description') as string
-    const video_url = formData.get('video_url') as string
-    const module_id = formData.get('module_id') as string || null
-    const course_id_form = formData.get('course_id') as string || null
+    const module_id = (formData.get('module_id') as string) || null
+    const course_id_form = (formData.get('course_id') as string) || null
 
-    if (!title || !video_url) {
-      return { error: 'Title and Video URL are required' }
+    if (!title) {
+      return { error: 'Title is required' }
     }
 
-    const final_module_id = module_id;
-    const final_course_id = module_id ? null : course_id_form;
+    const final_module_id = module_id
+    const final_course_id = module_id ? null : course_id_form
+
+    const updatePayload: Record<string, unknown> = {
+      title,
+      description: description || null,
+      module_id: final_module_id,
+      course_id: final_course_id,
+    }
 
     const { error } = await supabase
       .from('recorded_lessons')
-      .update({
-        title,
-        description,
-        video_url,
-        module_id: final_module_id,
-        course_id: final_course_id,
-      })
+      .update(updatePayload)
       .eq('id', id)
 
     if (error) throw error
 
-    revalidatePath('/admin/lessons')
+    revalidateLessonPaths(id)
     return { success: true }
   } catch (error: any) {
     return { error: error.message || 'Failed to update lesson' }
   }
 }
 
+export type ReplaceLessonVideoInput =
+  | {
+      provider: 'bunny'
+      libraryId: string
+      videoId: string
+      status?: string
+    }
+  | {
+      provider: 'external'
+      videoUrl: string
+    }
+
+export async function replaceLessonVideoAction(
+  id: string,
+  input: ReplaceLessonVideoInput
+) {
+  try {
+    const { supabase } = await verifyAdminOrTeacher()
+
+    const { data: existing } = await supabase
+      .from('recorded_lessons')
+      .select('video_provider, bunny_library_id, bunny_video_id')
+      .eq('id', id)
+      .single()
+
+    if (
+      existing?.video_provider === 'bunny' &&
+      existing.bunny_video_id &&
+      (input.provider !== 'bunny' || existing.bunny_video_id !== input.videoId)
+    ) {
+      await deleteBunnyVideo(existing.bunny_library_id, existing.bunny_video_id)
+    }
+
+    const payload =
+      input.provider === 'bunny'
+        ? {
+            video_provider: 'bunny',
+            bunny_library_id: input.libraryId,
+            bunny_video_id: input.videoId,
+            video_status: input.status || 'processing',
+            video_url: `https://iframe.mediadelivery.net/embed/${input.libraryId}/${input.videoId}`,
+          }
+        : {
+            video_provider: 'external',
+            bunny_library_id: null,
+            bunny_video_id: null,
+            video_status: 'ready',
+            video_url: input.videoUrl,
+          }
+
+    const { error } = await supabase
+      .from('recorded_lessons')
+      .update(payload)
+      .eq('id', id)
+
+    if (error) throw error
+
+    revalidateLessonPaths(id)
+    return { success: true }
+  } catch (error: any) {
+    return { error: error.message || 'Failed to replace lesson video' }
+  }
+}
+
+export async function removeLessonVideoAction(id: string) {
+  try {
+    const { supabase } = await verifyAdminOrTeacher()
+
+    const { data: existing } = await supabase
+      .from('recorded_lessons')
+      .select('video_provider, bunny_library_id, bunny_video_id')
+      .eq('id', id)
+      .single()
+
+    if (existing?.video_provider === 'bunny' && existing.bunny_video_id) {
+      await deleteBunnyVideo(existing.bunny_library_id, existing.bunny_video_id)
+    }
+
+    const { error } = await supabase
+      .from('recorded_lessons')
+      .update({
+        video_url: '',
+        video_provider: 'external',
+        bunny_library_id: null,
+        bunny_video_id: null,
+        video_status: 'none',
+      })
+      .eq('id', id)
+
+    if (error) throw error
+
+    revalidateLessonPaths(id)
+    return { success: true }
+  } catch (error: any) {
+    return { error: error.message || 'Failed to delete video from lesson' }
+  }
+}
+
 export async function deleteLessonAction(id: string) {
   try {
     const { supabase } = await verifyAdminOrTeacher()
+
+    const { data: existing } = await supabase
+      .from('recorded_lessons')
+      .select('video_provider, bunny_library_id, bunny_video_id')
+      .eq('id', id)
+      .single()
+
+    if (existing?.video_provider === 'bunny' && existing.bunny_video_id) {
+      await deleteBunnyVideo(existing.bunny_library_id, existing.bunny_video_id)
+    }
 
     const { error } = await supabase
       .from('recorded_lessons')
@@ -279,6 +401,7 @@ export async function deleteLessonAction(id: string) {
     if (error) throw error
 
     revalidatePath('/admin/lessons')
+    revalidatePath('/student-portal/recorded-lessons')
     return { success: true }
   } catch (error: any) {
     return { error: error.message || 'Failed to delete lesson' }

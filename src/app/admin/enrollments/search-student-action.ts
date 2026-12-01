@@ -3,7 +3,8 @@
 import { createClient } from "@/utils/supabase/server";
 
 export async function searchStudentsAction(query: string) {
-  if (!query || query.length < 2) return [];
+  const safeQuery = (query || "").replace(/[,()]/g, " ").trim();
+  if (!safeQuery || safeQuery.length < 2) return [];
 
   const supabase = await createClient();
 
@@ -20,12 +21,22 @@ export async function searchStudentsAction(query: string) {
     return [];
   }
 
-  // Search by full_name or email
+  const pattern = `%${safeQuery}%`;
+
+  // Search by full_name, email, phone, country, or group_name
   const { data } = await supabase
     .from("profiles")
-    .select("id, full_name, email, is_enrolled, enrolled_course_id, target_band, group_name")
+    .select("id, full_name, email, phone, country, is_enrolled, enrolled_course_id, target_band, group_name")
     .eq("role", "student")
-    .or(`full_name.ilike.%${query}%,email.ilike.%${query}%`)
+    .or(
+      [
+        `full_name.ilike.${pattern}`,
+        `email.ilike.${pattern}`,
+        `phone.ilike.${pattern}`,
+        `country.ilike.${pattern}`,
+        `group_name.ilike.${pattern}`,
+      ].join(",")
+    )
     .limit(10);
 
   return data || [];

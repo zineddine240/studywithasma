@@ -4,16 +4,33 @@ import { useMemo, useState, useTransition, useOptimistic } from "react";
 import { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/ui/data-table";
 import { toast } from "sonner";
-import { Loader2, Trash2, Edit, Play } from "lucide-react";
+import { Loader2, Trash2, Edit, Play, Eye } from "lucide-react";
 import { deleteLessonAction } from "../actions";
 import Link from "next/link";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 export type LessonRow = {
   id: string;
   title: string;
   description?: string;
   video_url: string;
+  video_provider?: string | null;
+  bunny_library_id?: string | null;
+  bunny_video_id?: string | null;
+  video_status?: string | null;
   created_at: string;
+  course?: {
+    title: string;
+  } | null;
   module?: {
     name: string;
     course?: {
@@ -29,6 +46,7 @@ interface LessonsTableClientProps {
 export function LessonsTableClient({ initialData }: LessonsTableClientProps) {
   const [isPending, startTransition] = useTransition();
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<LessonRow | null>(null);
 
   // Optimistic list updates
   const [optimisticLessons, setOptimisticLessons] = useOptimistic(
@@ -36,9 +54,11 @@ export function LessonsTableClient({ initialData }: LessonsTableClientProps) {
     (state, idToDelete: string) => state.filter((item) => item.id !== idToDelete)
   );
 
-  const handleDelete = (id: string) => {
-    if (!confirm("Are you sure you want to delete this recorded lesson?")) return;
+  const confirmDelete = () => {
+    if (!confirmTarget) return;
+    const id = confirmTarget.id;
     setDeletingId(id);
+    setConfirmTarget(null);
     startTransition(async () => {
       setOptimisticLessons(id);
       try {
@@ -66,9 +86,17 @@ export function LessonsTableClient({ initialData }: LessonsTableClientProps) {
           const description = row.original.description;
           return (
             <div>
-              <div className="font-semibold text-foreground">{title}</div>
+              <Link
+                href={`/admin/lessons/${row.original.id}`}
+                className="font-semibold text-foreground hover:text-primary hover:underline transition-colors"
+              >
+                {title}
+              </Link>
               {description && (
-                <div className="text-xs text-muted-foreground mt-0.5 max-w-sm truncate" title={description}>
+                <div
+                  className="text-xs text-muted-foreground mt-0.5 max-w-sm truncate"
+                  title={description}
+                >
                   {description}
                 </div>
               )}
@@ -81,32 +109,60 @@ export function LessonsTableClient({ initialData }: LessonsTableClientProps) {
         header: "Course & Module",
         cell: ({ row }) => {
           const mod = row.original.module;
-          if (!mod) {
-            return <span className="text-xs text-muted-foreground italic">Global / Unlinked</span>;
+          const directCourse = row.original.course;
+          if (mod) {
+            return (
+              <div>
+                <div className="text-sm font-medium text-foreground">{mod.name}</div>
+                <div className="text-xs text-muted-foreground">{mod.course?.title}</div>
+              </div>
+            );
           }
-          return (
-            <div>
-              <div className="text-sm font-medium text-foreground">{mod.name}</div>
-              <div className="text-xs text-muted-foreground">{mod.course?.title}</div>
-            </div>
-          );
+          if (directCourse) {
+            return (
+              <div>
+                <div className="text-sm font-medium text-foreground">{directCourse.title}</div>
+                <div className="text-xs text-muted-foreground">Course-level</div>
+              </div>
+            );
+          }
+          return <span className="text-xs text-muted-foreground italic">Global / Unlinked</span>;
         },
       },
       {
         accessorKey: "video_url",
-        header: "Video Link",
+        header: "Video",
         cell: ({ row }) => {
-          const url = row.getValue("video_url") as string;
+          const lesson = row.original;
+          const isBunny =
+            lesson.video_provider === "bunny" &&
+            Boolean(lesson.bunny_library_id) &&
+            Boolean(lesson.bunny_video_id);
+          const hasVideo = isBunny || Boolean(lesson.video_url && lesson.video_url.trim().length > 0);
+
+          if (!hasVideo) {
+            return (
+              <Badge variant="outline" className="text-xs text-muted-foreground font-normal">
+                No Video
+              </Badge>
+            );
+          }
+
           return (
-            <a
-              href={url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline transition-all truncate max-w-xs focus:outline-hidden"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              Watch Video
-            </a>
+            <div className="flex items-center gap-2">
+              <Link
+                href={`/admin/lessons/${lesson.id}`}
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline transition-all focus:outline-hidden"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                Preview Video
+              </Link>
+              {isBunny && lesson.video_status === "processing" && (
+                <Badge variant="secondary" className="text-[10px]">
+                  Processing
+                </Badge>
+              )}
+            </div>
           );
         },
       },
@@ -114,12 +170,19 @@ export function LessonsTableClient({ initialData }: LessonsTableClientProps) {
         id: "actions",
         header: "",
         cell: ({ row }) => {
-          const id = row.original.id;
-          const isDeleting = isPending && deletingId === id;
+          const lesson = row.original;
+          const isDeleting = isPending && deletingId === lesson.id;
           return (
-            <div className="flex items-center gap-2 justify-end">
+            <div className="flex items-center gap-1.5 justify-end">
               <Link
-                href={`/admin/lessons/${id}`}
+                href={`/admin/lessons/${lesson.id}`}
+                className="inline-flex items-center justify-center h-8 w-8 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors outline-none"
+                title="View Lesson"
+              >
+                <Eye className="w-4 h-4" />
+              </Link>
+              <Link
+                href={`/admin/lessons/${lesson.id}/edit`}
                 className="inline-flex items-center justify-center h-8 w-8 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors outline-none"
                 title="Edit Lesson"
               >
@@ -127,7 +190,7 @@ export function LessonsTableClient({ initialData }: LessonsTableClientProps) {
               </Link>
               <button
                 disabled={isPending}
-                onClick={() => handleDelete(id)}
+                onClick={() => setConfirmTarget(lesson)}
                 className="inline-flex items-center justify-center h-8 w-8 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors outline-none cursor-pointer disabled:opacity-50"
                 title="Delete Lesson"
               >
@@ -145,5 +208,29 @@ export function LessonsTableClient({ initialData }: LessonsTableClientProps) {
     [isPending, deletingId]
   );
 
-  return <DataTable columns={columns} data={optimisticLessons} />;
+  return (
+    <>
+      <DataTable columns={columns} data={optimisticLessons} />
+
+      <Dialog open={Boolean(confirmTarget)} onOpenChange={(open) => !open && setConfirmTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete Recorded Lesson</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to delete &ldquo;{confirmTarget?.title}&rdquo;? This action
+              cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setConfirmTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="button" variant="destructive" onClick={confirmDelete}>
+              Delete Lesson
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
 }

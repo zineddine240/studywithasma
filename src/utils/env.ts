@@ -39,3 +39,9 @@ export const TELEGRAM_CHAT_ID = () =>
 
 export const GEMINI_API_KEY = () =>
   requireServerEnv("GEMINI_API_KEY");
+
+export const BUNNY_STREAM_LIBRARY_ID = () =>
+  requireServerEnv("BUNNY_STREAM_LIBRARY_ID");
+
+export const BUNNY_STREAM_API_KEY = () =>
+  requireServerEnv("BUNNY_STREAM_API_KEY");

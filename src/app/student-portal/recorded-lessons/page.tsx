@@ -2,64 +2,69 @@ import { createClient } from "@/utils/supabase/server";
 import RecordedLessonsClient from "./RecordedLessonsClient";
 import { RecordedLessonData } from "@/components/portal/recorded-lessons/RecordedLessonCard";
 import { StatusType } from "@/components/portal/shared/StatusBadge";
-import { getStudentActiveCohort } from "@/lib/cohorts/queries";
+import { enrichLessonsWithBunnyMetadata } from "@/lib/bunny-server";
+import {
+  buildCourseLessonsOrFilter,
+  getStudentCourseAccess,
+} from "@/lib/portal/recorded-lessons";
 
 export default async function RecordedLessonsPage() {
   const supabase = await createClient();
 
-  // Get the current user
-  const { data: { user } } = await supabase.auth.getUser();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  let enrolledCourseId = null;
-  let cohortId = null;
+  let enrolledCourseId: string | null = null;
   let moduleIds: string[] = [];
+  let courseModules: { id: string; name: string; slug: string }[] = [];
+
   if (user) {
-    const assignment = await getStudentActiveCohort(user.id);
-    cohortId = assignment?.cohort_id;
-
-    const { data: profile } = await supabase.from("profiles").select("enrolled_course_id").eq("id", user.id).single();
-    enrolledCourseId = profile?.enrolled_course_id;
-
-    if (enrolledCourseId) {
-      const { data: mods } = await supabase.from("modules").select("id").eq("course_id", enrolledCourseId);
-      moduleIds = (mods || []).map((m) => m.id);
-    }
+    const access = await getStudentCourseAccess(supabase, user.id);
+    enrolledCourseId = access.enrolledCourseId;
+    moduleIds = access.moduleIds;
+    courseModules = access.modules;
   }
 
-  // Fetch recorded lessons with their modules
-  const query = supabase
-    .from("recorded_lessons")
-    .select(`
-      id,
-      title,
-      duration,
-      created_at,
-      course_id,
-      course:courses(title),
-      module:modules(name, course:courses(title))${cohortId ? ', recorded_lesson_cohorts!inner(cohort_id)' : ''}
-    `)
-    .order("created_at", { ascending: false });
+  let rawLessons: any[] = [];
+  if (enrolledCourseId) {
+    const orFilter = buildCourseLessonsOrFilter(enrolledCourseId, moduleIds);
+    const { data: lessonsData } = await supabase
+      .from("recorded_lessons")
+      .select(
+        `
+        id,
+        title,
+        created_at,
+        course_id,
+        module_id,
+        video_provider,
+        bunny_library_id,
+        bunny_video_id,
+        video_status,
+        course:courses(title),
+        module:modules(name, course:courses(title))
+      `
+      )
+      .or(orFilter)
+      .order("created_at", { ascending: false });
 
-  if (cohortId) {
-    query.eq("recorded_lesson_cohorts.cohort_id", cohortId);
-  } else if (enrolledCourseId) {
-    // Basic course level access if no cohort
-    const moduleFilter = moduleIds.length > 0 ? `module_id.in.(${moduleIds.join(',')})` : 'module_id.is.null';
-    query.or(`course_id.eq.${enrolledCourseId},${moduleFilter}`);
-  } else {
-    // No access
-    query.eq("id", "00000000-0000-0000-0000-000000000000");
+    rawLessons = lessonsData || [];
   }
 
-  const { data: lessonsData } = await query;
+  const enrichedLessons = await enrichLessonsWithBunnyMetadata(rawLessons);
 
   // Fetch progress for this user
-  let progressMap: Record<string, any> = {};
-  if (user) {
+  const progressMap: Record<string, any> = {};
+  if (user && enrichedLessons.length > 0) {
     const { data: progressData } = await supabase
       .from("lesson_progress")
       .select("lesson_id, progress_percent, is_completed")
-      .eq("student_id", user.id);
+      .eq("student_id", user.id)
+      .in(
+        "lesson_id",
+        enrichedLessons.map((l) => l.id)
+      );
 
     if (progressData) {
       progressData.forEach((p) => {
@@ -68,7 +73,30 @@ export default async function RecordedLessonsPage() {
     }
   }
 
-  const mappedLessons: RecordedLessonData[] = (lessonsData as any[] || []).map((l) => {
+  // Fetch real module attachments counts
+  const lessonModuleIds = Array.from(
+    new Set(
+      enrichedLessons
+        .map((l) => l.module_id)
+        .filter((id): id is string => Boolean(id))
+    )
+  );
+  const attachmentCountByModule: Record<string, number> = {};
+  if (lessonModuleIds.length > 0) {
+    const { data: attachments } = await supabase
+      .from("module_attachments")
+      .select("module_id")
+      .in("module_id", lessonModuleIds);
+
+    (attachments || []).forEach((att) => {
+      if (att.module_id) {
+        attachmentCountByModule[att.module_id] =
+          (attachmentCountByModule[att.module_id] || 0) + 1;
+      }
+    });
+  }
+
+  const mappedLessons: RecordedLessonData[] = enrichedLessons.map((l) => {
     const p = progressMap[l.id];
     let status: StatusType = "Not Started";
     if (p) {
@@ -77,28 +105,46 @@ export default async function RecordedLessonsPage() {
     }
 
     const createdDate = new Date(l.created_at);
-    const dateStr = createdDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const dateStr = createdDate.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+
+    const moduleName = l.module
+      ? Array.isArray(l.module)
+        ? l.module[0]?.name || "General"
+        : (l.module as any).name || "General"
+      : "General";
 
     return {
       id: l.id,
       title: l.title,
-      module: l.module ? (Array.isArray(l.module) ? l.module[0].name : (l.module as any).name) : "General",
-      duration: l.duration || "45 min", // Fallback if no duration provided
+      module: moduleName,
+      duration: l.resolvedDuration,
+      thumbnailUrl: l.thumbnailUrl,
       publishedDate: dateStr,
       status,
       progress: p ? p.progress_percent : 0,
-      resources: [],
+      resourcesCount: l.module_id ? attachmentCountByModule[l.module_id] || 0 : 0,
     };
   });
 
-  // Determine continue watching lesson (the most recently in-progress lesson or similar)
-  // For now, just pick the first one that is "In Progress"
-  const continueWatchingLesson = mappedLessons.find(l => l.status === "In Progress") || null;
+  // Build real module filter options from DB modules + any lesson modules present
+  const moduleNameSet = new Set<string>(courseModules.map((m) => m.name));
+  mappedLessons.forEach((l) => {
+    if (l.module) moduleNameSet.add(l.module);
+  });
+  const availableModules = Array.from(moduleNameSet);
+
+  const continueWatchingLesson =
+    mappedLessons.find((l) => l.status === "In Progress") || null;
 
   return (
-    <RecordedLessonsClient 
-      lessons={mappedLessons} 
-      continueWatchingLesson={continueWatchingLesson} 
+    <RecordedLessonsClient
+      lessons={mappedLessons}
+      continueWatchingLesson={continueWatchingLesson}
+      availableModules={availableModules}
     />
   );
 }

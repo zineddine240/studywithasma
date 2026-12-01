@@ -16,13 +16,24 @@ export async function CourseModulesList() {
     enrolledCourseId = profile?.enrolled_course_id;
   }
 
-  const modulesQuery = supabase.from("modules").select("*").order("number", { ascending: true });
-  if (enrolledCourseId) {
-    modulesQuery.eq("course_id", enrolledCourseId);
-  }
-  const { data: modules } = await modulesQuery;
+  const modules = enrolledCourseId
+    ? (
+        await supabase
+          .from("modules")
+          .select("*")
+          .eq("course_id", enrolledCourseId)
+          .order("number", { ascending: true })
+      ).data
+    : [];
 
-  const { data: allLessons } = await supabase.from("recorded_lessons").select("id, module_id");
+  const moduleIds = (modules || []).map((m) => m.id);
+  const { data: allLessons } =
+    moduleIds.length > 0
+      ? await supabase
+          .from("recorded_lessons")
+          .select("id, module_id")
+          .in("module_id", moduleIds)
+      : { data: [] };
   const { data: progress } = user ? await supabase.from("lesson_progress").select("*").eq("student_id", user.id) : { data: [] };
 
   const progressMap = new Map((progress || []).map(p => [p.lesson_id, p]));

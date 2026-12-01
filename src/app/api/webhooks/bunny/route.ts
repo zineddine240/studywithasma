@@ -1,43 +1,38 @@
 import { NextResponse } from "next/server";
-// import { createClient } from "@/utils/supabase/server";
+import { createClient } from "@supabase/supabase-js";
+import { SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from "@/utils/env";
+import { mapBunnyStatusToVideoStatus } from "@/lib/bunny-server";
 
 export const runtime = "nodejs";
 
 interface BunnyWebhookPayload {
   VideoGuid: string;
   VideoLibraryId: number;
-  Status: number; // 3 = Finished, 4 = Resolution Finished, 5 = Failed, 6 = Captions Generated
+  Status: number; // 3 = Transcoding, 4 = Finished, 5 = Failed, 6 = UploadFailed
 }
 
 export async function POST(req: Request) {
   try {
-    const signature = req.headers.get("Webhook-Signature");
-    
     const bodyText = await req.text();
     const payload = JSON.parse(bodyText) as BunnyWebhookPayload;
 
-    const webhookSecret = process.env.BUNNY_STREAM_WEBHOOK_SECRET;
-    
-    if (webhookSecret && signature) {
-      // Bunny.net Stream webhook signature verification
-      // Signature is typically a SHA256 hash of the request body or library ID + secret
-      // For now, we rely on the secret being set to enable strict verification.
-      console.log("Verifying signature...");
+    if (!payload?.VideoGuid || typeof payload.Status !== "number") {
+      return NextResponse.json({ error: "Invalid webhook payload" }, { status: 400 });
     }
 
-    // PENDING SUPABASE INTEGRATION:
-    // Update the video status in the database.
-    console.log(`[Bunny Webhook] Video ${payload.VideoGuid} updated to status ${payload.Status}`);
-    
-    // const supabase = await createClient();
-    // const statusStr = payload.Status === 3 || payload.Status === 4 ? 'ready' : payload.Status === 5 ? 'failed' : 'processing';
-    // await supabase
-    //   .from('recorded_lessons')
-    //   .update({ video_status: statusStr })
-    //   .eq('bunny_video_id', payload.VideoGuid);
+    const statusStr = mapBunnyStatusToVideoStatus({ status: payload.Status });
+
+    const supabaseAdmin = createClient(
+      SUPABASE_URL,
+      SUPABASE_SERVICE_ROLE_KEY()
+    );
+
+    await supabaseAdmin
+      .from("recorded_lessons")
+      .update({ video_status: statusStr })
+      .eq("bunny_video_id", payload.VideoGuid);
 
     return NextResponse.json({ success: true });
-
   } catch (error: any) {
     console.error("Bunny Webhook Error:", error);
     return NextResponse.json({ error: "Invalid webhook payload" }, { status: 400 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useTransition } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { format } from "date-fns";
 import {
@@ -19,6 +19,7 @@ import {
   MessageSquare,
   Group,
   Search,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -135,14 +136,17 @@ export default function EnrollmentDashboard({
   allCohorts = [],
   currentPage,
   totalPages,
+  totalMatches,
   counts = { all: 0, pending: 0, approved: 0, expired: 0, rejected: 0 },
   currentStatus = "all",
+  currentQuery = "",
 }: {
   initialRequests: any[];
   courses?: CourseItem[];
   allCohorts?: any[];
   currentPage: number;
   totalPages: number;
+  totalMatches?: number;
   counts?: {
     all: number;
     pending: number;
@@ -151,17 +155,56 @@ export default function EnrollmentDashboard({
     rejected: number;
   };
   currentStatus?: string;
+  currentQuery?: string;
 }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const [isSearchPending, startSearchTransition] = useTransition();
 
   const [requests, setRequests] = useState<EnrollmentRequest[]>(initialRequests);
   const [selectedRequest, setSelectedRequest] = useState<EnrollmentRequest | null>(null);
+  const [searchInput, setSearchInput] = useState(currentQuery);
 
   useEffect(() => {
     setRequests(initialRequests);
   }, [initialRequests]);
+
+  useEffect(() => {
+    setSearchInput(currentQuery);
+  }, [currentQuery]);
+
+  // Debounced server-side search synced to URL `?q=`
+  useEffect(() => {
+    const trimmedInput = searchInput.trim();
+    const trimmedCurrent = currentQuery.trim();
+    if (trimmedInput === trimmedCurrent) return;
+
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams(searchParams.toString());
+      if (trimmedInput) {
+        params.set("q", trimmedInput);
+      } else {
+        params.delete("q");
+      }
+      params.set("page", "1");
+      startSearchTransition(() => {
+        router.replace(`${pathname}?${params.toString()}`);
+      });
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [searchInput, currentQuery, pathname, router, searchParams]);
+
+  const handleClearSearch = () => {
+    setSearchInput("");
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("q");
+    params.set("page", "1");
+    startSearchTransition(() => {
+      router.replace(`${pathname}?${params.toString()}`);
+    });
+  };
 
   // Modals state
   const [isViewOpen, setIsViewOpen] = useState(false);
@@ -241,10 +284,11 @@ export default function EnrollmentDashboard({
   // Open Edit Modal
   const openEditModal = (req: EnrollmentRequest) => {
     setSelectedRequest(req);
-    setEditCourseId(req.course_id || (courses[0]?.id ?? ""));
+    setEditCourseId(req.course_id || req.course?.id || (courses[0]?.id ?? ""));
     setEditTargetBand(req.target_band || req.student?.target_band || "6.5");
     setEditGroupName(req.student?.group_name || "Self-Paced");
     setDuration(isEnrollmentExpired(req) ? 1 : "keep");
+    setCustomExpiryDate("");
     setPaymentNotes("");
     setIsEditOpen(true);
   };
@@ -346,6 +390,7 @@ export default function EnrollmentDashboard({
         })
       );
       setIsEditOpen(false);
+      router.refresh();
     } catch (error: any) {
       toast.error(error.message);
     } finally {
@@ -427,21 +472,56 @@ export default function EnrollmentDashboard({
         </Button>
       </div>
 
-      {/* Filter Tabs */}
-      <div className="flex items-center gap-2 border-b border-border pb-3">
-        {["all", "pending", "approved", "expired", "rejected"].map((st) => (
-          <button
-            key={st}
-            onClick={() => handleTabChange(st)}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold capitalize transition-colors ${
-              currentStatus === st
-                ? "bg-primary text-white"
-                : "bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground"
-            }`}
-          >
-            {st} ({getTabCount(st)})
-          </button>
-        ))}
+      {/* Filter Tabs & Debounced Search */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-border pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {["all", "pending", "approved", "expired", "rejected"].map((st) => (
+            <button
+              key={st}
+              onClick={() => handleTabChange(st)}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold capitalize transition-colors ${
+                currentStatus === st
+                  ? "bg-primary text-white"
+                  : "bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              {st} ({getTabCount(st)})
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2 w-full lg:w-96">
+          <div className="relative flex-1">
+            {isSearchPending ? (
+              <Loader2 className="w-4 h-4 text-primary animate-spin absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            ) : (
+              <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            )}
+            <Input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search name, email, phone, country, course, band..."
+              aria-label="Search students and enrollment requests"
+              className="pl-9 pr-8 h-9 text-sm"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          {currentQuery && typeof totalMatches === "number" && (
+            <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">
+              {totalMatches} {totalMatches === 1 ? "result" : "results"}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Table Container */}
@@ -460,7 +540,16 @@ export default function EnrollmentDashboard({
             {filteredRequests.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
-                  No enrollment requests found.
+                  {currentQuery ? (
+                    <div className="flex flex-col items-center gap-2">
+                      <span>No enrollment requests match &ldquo;{currentQuery}&rdquo;.</span>
+                      <Button type="button" variant="outline" size="sm" onClick={handleClearSearch}>
+                        Clear search
+                      </Button>
+                    </div>
+                  ) : (
+                    "No enrollment requests found."
+                  )}
                 </TableCell>
               </TableRow>
             ) : (
@@ -730,7 +819,12 @@ export default function EnrollmentDashboard({
                 onValueChange={(val) => setAssignedCohortId(val || "")}
               >
                 <SelectTrigger className="h-11 rounded-xl">
-                  <SelectValue placeholder="Select a cohort" />
+                  <SelectValue placeholder="Select a cohort">
+                    {(val: string) => {
+                      if (!val || val === "none") return "No Group (Self-paced)";
+                      return allCohorts.find((c) => c.id === val)?.name || "Select a cohort";
+                    }}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">No Group (Self-paced)</SelectItem>
@@ -820,7 +914,9 @@ export default function EnrollmentDashboard({
               >
                 <SelectTrigger className="h-11 rounded-xl">
                   <SelectValue placeholder="Select course">
-                    {courses.find((c) => c.id === editCourseId)?.title}
+                    {(val: string) =>
+                      courses.find((c) => c.id === val)?.title || "Select course"
+                    }
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>

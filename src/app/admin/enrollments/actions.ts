@@ -5,6 +5,26 @@ import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY } from "@/utils/env";
 
+function getServiceRoleClient() {
+  const key = SUPABASE_SERVICE_ROLE_KEY();
+  const parts = key.split(".");
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString());
+      if (payload?.role && payload.role !== "service_role") {
+        throw new Error(
+          `SUPABASE_SERVICE_ROLE_KEY has role "${payload.role}" instead of "service_role". Update .env.local with your Supabase service_role secret key.`
+        );
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("SUPABASE_SERVICE_ROLE_KEY")) {
+        throw e;
+      }
+    }
+  }
+  return createAdminClient(SUPABASE_URL, key);
+}
+
 function computeExpiryDate(
   duration: number | "permanent" | "keep" | "custom" | string,
   customDate?: string
@@ -32,105 +52,112 @@ export async function approveEnrollment(
   paymentNotes: string,
   customExpiryDate?: string
 ) {
-  const supabase = await createClient();
+  try {
+    const supabase = await createClient();
 
-  // 1. Verify admin
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
-  if (!user) {
-    return { error: "Unauthorized" };
-  }
+    if (!user) {
+      return { error: "Unauthorized" };
+    }
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
 
-  if (profile?.role !== "admin" && profile?.role !== "teacher") {
-    return { error: "Unauthorized" };
-  }
+    if (profile?.role !== "admin" && profile?.role !== "teacher") {
+      return { error: "Unauthorized" };
+    }
 
-  // 2. Calculate expiry
-  const expiryDate = computeExpiryDate(durationMonths, customExpiryDate);
+    const expiryDate = computeExpiryDate(durationMonths, customExpiryDate);
+    const adminClient = getServiceRoleClient();
 
-  // 3. Create Admin Client to bypass RLS
-  const adminClient = createAdminClient(
-    SUPABASE_URL,
-    SUPABASE_SERVICE_ROLE_KEY()
-  );
+    const { data: updatedProfile, error: profileError } = await adminClient
+      .from("profiles")
+      .update({
+        is_enrolled: true,
+        enrolled_course_id: courseId,
+        target_band: targetBand,
+        enrollment_expiry: expiryDate,
+      })
+      .eq("id", studentId)
+      .select("id")
+      .maybeSingle();
 
-  // 4. Update student profile
-  const { error: profileError } = await adminClient
-    .from("profiles")
-    .update({
-      is_enrolled: true,
-      enrolled_course_id: courseId,
-      target_band: targetBand,
-      enrollment_expiry: expiryDate,
-    })
-    .eq("id", studentId);
+    if (profileError || !updatedProfile) {
+      console.error("Profile update error:", profileError);
+      return { error: profileError?.message || "Failed to update student profile." };
+    }
 
-  if (profileError) {
-    console.error("Profile update error:", profileError);
-    return { error: "Failed to update student profile." };
-  }
-
-  // 5. Update request status & expiry date
-  const { error: requestError } = await adminClient
-    .from("enrollment_requests")
-    .update({
+    const requestUpdate: Record<string, unknown> = {
       status: "approved",
       expires_at: expiryDate,
-      additional_message: paymentNotes ? `[ADMIN PAYMENT NOTE]: ${paymentNotes}` : undefined
-    })
-    .eq("id", requestId);
+    };
+    if (paymentNotes) {
+      requestUpdate.additional_message = `[ADMIN PAYMENT NOTE]: ${paymentNotes}`;
+    }
 
-  if (requestError) {
-    console.error("Request update error:", requestError);
-    return { error: "Failed to update request status." };
+    const { data: updatedRequest, error: requestError } = await supabase
+      .from("enrollment_requests")
+      .update(requestUpdate)
+      .eq("id", requestId)
+      .select("id")
+      .maybeSingle();
+
+    if (requestError || !updatedRequest) {
+      console.error("Request update error:", requestError);
+      return { error: requestError?.message || "Failed to update request status." };
+    }
+
+    revalidatePath("/admin/enrollments");
+    return { success: true };
+  } catch (error: any) {
+    return { error: error.message || "Failed to approve enrollment." };
   }
-
-  revalidatePath("/admin/enrollments");
-  return { success: true };
 }
 
 export async function rejectEnrollment(requestId: string) {
-  const supabase = await createClient();
+  try {
+    const supabase = await createClient();
 
-  // 1. Verify admin
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
-  if (!user) {
-    return { error: "Unauthorized" };
+    if (!user) {
+      return { error: "Unauthorized" };
+    }
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (profile?.role !== "admin" && profile?.role !== "teacher") {
+      return { error: "Unauthorized" };
+    }
+
+    const { data: updatedRequest, error } = await supabase
+      .from("enrollment_requests")
+      .update({ status: "rejected" })
+      .eq("id", requestId)
+      .select("id")
+      .maybeSingle();
+
+    if (error || !updatedRequest) {
+      return { error: error?.message || "Failed to reject enrollment request." };
+    }
+
+    revalidatePath("/admin/enrollments");
+    return { success: true };
+  } catch (error: any) {
+    return { error: error.message || "Failed to reject enrollment." };
   }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (profile?.role !== "admin" && profile?.role !== "teacher") {
-    return { error: "Unauthorized" };
-  }
-
-  const adminClient = createAdminClient(
-    SUPABASE_URL,
-    SUPABASE_SERVICE_ROLE_KEY()
-  );
-
-  const { error } = await adminClient
-    .from("enrollment_requests")
-    .update({ status: "rejected" })
-    .eq("id", requestId);
-
-  revalidatePath("/admin/enrollments");
-  return { success: true };
 }
 
 export async function updateEnrollmentAction(
@@ -143,128 +170,148 @@ export async function updateEnrollmentAction(
   paymentNotes: string,
   customExpiryDate?: string
 ) {
-  const supabase = await createClient();
+  try {
+    const supabase = await createClient();
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
-  if (!user) {
-    return { error: "Unauthorized" };
+    if (!user) {
+      return { error: "Unauthorized" };
+    }
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (profile?.role !== "admin" && profile?.role !== "teacher") {
+      return { error: "Unauthorized" };
+    }
+
+    if (!courseId) {
+      return { error: "Please select an assigned course." };
+    }
+
+    const adminClient = getServiceRoleClient();
+
+    const profileUpdate: Record<string, any> = {
+      enrolled_course_id: courseId,
+      target_band: targetBand,
+      group_name: groupName,
+    };
+
+    if (durationMonths !== "keep") {
+      profileUpdate.enrollment_expiry = computeExpiryDate(durationMonths, customExpiryDate);
+    }
+
+    const { data: updatedProfile, error: profileError } = await adminClient
+      .from("profiles")
+      .update(profileUpdate)
+      .eq("id", studentId)
+      .select("id")
+      .maybeSingle();
+
+    if (profileError || !updatedProfile) {
+      console.error("Profile update error:", profileError);
+      return {
+        error: profileError?.message || "Failed to update student profile.",
+      };
+    }
+
+    const requestUpdate: Record<string, any> = {
+      course_id: courseId,
+      target_band: targetBand,
+    };
+
+    if (durationMonths !== "keep") {
+      requestUpdate.expires_at = profileUpdate.enrollment_expiry;
+    }
+
+    if (paymentNotes) {
+      requestUpdate.additional_message = `[ADMIN PAYMENT NOTE]: ${paymentNotes}`;
+    }
+
+    const { data: updatedRequest, error: reqError } = await supabase
+      .from("enrollment_requests")
+      .update(requestUpdate)
+      .eq("id", requestId)
+      .select("id, course_id")
+      .maybeSingle();
+
+    if (reqError || !updatedRequest) {
+      console.error("Request update error:", reqError);
+      return {
+        error: reqError?.message || "Failed to update enrollment course.",
+      };
+    }
+
+    revalidatePath("/admin/enrollments");
+    return { success: true };
+  } catch (error: any) {
+    return { error: error.message || "Failed to update enrollment." };
   }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (profile?.role !== "admin" && profile?.role !== "teacher") {
-    return { error: "Unauthorized" };
-  }
-
-  const adminClient = createAdminClient(
-    SUPABASE_URL,
-    SUPABASE_SERVICE_ROLE_KEY()
-  );
-
-  const profileUpdate: Record<string, any> = {
-    enrolled_course_id: courseId,
-    target_band: targetBand,
-    group_name: groupName,
-  };
-
-  if (durationMonths !== "keep") {
-    profileUpdate.enrollment_expiry = computeExpiryDate(durationMonths, customExpiryDate);
-  }
-
-  const { error: profileError } = await adminClient
-    .from("profiles")
-    .update(profileUpdate)
-    .eq("id", studentId);
-
-  if (profileError) {
-    console.error("Profile update error:", profileError);
-    return { error: "Failed to update profile." };
-  }
-
-  const requestUpdate: Record<string, any> = {
-    course_id: courseId,
-    target_band: targetBand,
-  };
-
-  if (durationMonths !== "keep") {
-    requestUpdate.expires_at = profileUpdate.enrollment_expiry;
-  }
-
-  if (paymentNotes) {
-    requestUpdate.additional_message = `[ADMIN PAYMENT NOTE]: ${paymentNotes}`;
-  }
-
-  const { error: reqError } = await adminClient
-    .from("enrollment_requests")
-    .update(requestUpdate)
-    .eq("id", requestId);
-
-  if (reqError) {
-    console.error("Request update error:", reqError);
-  }
-
-  revalidatePath("/admin/enrollments");
-  return { success: true };
 }
 
 export async function revokeEnrollmentAction(requestId: string, studentId: string) {
-  const supabase = await createClient();
+  try {
+    const supabase = await createClient();
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
-  if (!user) {
-    return { error: "Unauthorized" };
+    if (!user) {
+      return { error: "Unauthorized" };
+    }
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (profile?.role !== "admin" && profile?.role !== "teacher") {
+      return { error: "Unauthorized" };
+    }
+
+    const adminClient = getServiceRoleClient();
+
+    const { data: updatedProfile, error: profileError } = await adminClient
+      .from("profiles")
+      .update({
+        is_enrolled: false,
+        enrolled_course_id: null,
+        enrollment_expiry: null,
+      })
+      .eq("id", studentId)
+      .select("id")
+      .maybeSingle();
+
+    if (profileError || !updatedProfile) {
+      console.error("Revoke profile error:", profileError);
+      return { error: profileError?.message || "Failed to revoke student access." };
+    }
+
+    const { data: updatedRequest, error: reqError } = await supabase
+      .from("enrollment_requests")
+      .update({ status: "rejected", expires_at: null })
+      .eq("id", requestId)
+      .select("id")
+      .maybeSingle();
+
+    if (reqError || !updatedRequest) {
+      console.error("Revoke request error:", reqError);
+      return { error: reqError?.message || "Failed to update enrollment request status." };
+    }
+
+    revalidatePath("/admin/enrollments");
+    return { success: true };
+  } catch (error: any) {
+    return { error: error.message || "Failed to revoke access." };
   }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (profile?.role !== "admin" && profile?.role !== "teacher") {
-    return { error: "Unauthorized" };
-  }
-
-  const adminClient = createAdminClient(
-    SUPABASE_URL,
-    SUPABASE_SERVICE_ROLE_KEY()
-  );
-
-  const { error: profileError } = await adminClient
-    .from("profiles")
-    .update({
-      is_enrolled: false,
-      enrolled_course_id: null,
-      enrollment_expiry: null,
-    })
-    .eq("id", studentId);
-
-  if (profileError) {
-    console.error("Revoke profile error:", profileError);
-    return { error: "Failed to revoke student access." };
-  }
-
-  const { error: reqError } = await adminClient
-    .from("enrollment_requests")
-    .update({ status: "rejected", expires_at: null })
-    .eq("id", requestId);
-
-  if (reqError) {
-    console.error("Revoke request error:", reqError);
-  }
-
-  revalidatePath("/admin/enrollments");
-  return { success: true };
 }
 
 export async function createDirectEnrollmentAction(
@@ -276,64 +323,67 @@ export async function createDirectEnrollmentAction(
   paymentNotes: string,
   customExpiryDate?: string
 ) {
-  const supabase = await createClient();
+  try {
+    const supabase = await createClient();
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
-  if (!user) {
-    return { error: "Unauthorized" };
+    if (!user) {
+      return { error: "Unauthorized" };
+    }
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (profile?.role !== "admin" && profile?.role !== "teacher") {
+      return { error: "Unauthorized" };
+    }
+
+    const adminClient = getServiceRoleClient();
+    const expiryDate = computeExpiryDate(durationMonths, customExpiryDate);
+
+    const { data: updatedProfile, error: profileError } = await adminClient
+      .from("profiles")
+      .update({
+        is_enrolled: true,
+        enrolled_course_id: courseId,
+        target_band: targetBand || "6.5",
+        group_name: groupName || "Self-Paced",
+        enrollment_expiry: expiryDate,
+      })
+      .eq("id", studentId)
+      .select("id")
+      .maybeSingle();
+
+    if (profileError || !updatedProfile) {
+      console.error("Direct enrollment profile error:", profileError);
+      return { error: profileError?.message || "Failed to enroll student." };
+    }
+
+    const { error: reqError } = await adminClient
+      .from("enrollment_requests")
+      .insert({
+        student_id: studentId,
+        course_id: courseId,
+        target_band: targetBand || "6.5",
+        status: "approved",
+        expires_at: expiryDate,
+        additional_message: paymentNotes ? `[DIRECT ENROLLMENT NOTE]: ${paymentNotes}` : "Direct admin enrollment",
+      });
+
+    if (reqError) {
+      console.error("Direct enrollment request insert error:", reqError);
+      return { error: reqError.message || "Failed to create enrollment request record." };
+    }
+
+    revalidatePath("/admin/enrollments");
+    return { success: true };
+  } catch (error: any) {
+    return { error: error.message || "Failed to enroll student." };
   }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (profile?.role !== "admin" && profile?.role !== "teacher") {
-    return { error: "Unauthorized" };
-  }
-
-  const adminClient = createAdminClient(
-    SUPABASE_URL,
-    SUPABASE_SERVICE_ROLE_KEY()
-  );
-
-  const expiryDate = computeExpiryDate(durationMonths, customExpiryDate);
-
-  const { error: profileError } = await adminClient
-    .from("profiles")
-    .update({
-      is_enrolled: true,
-      enrolled_course_id: courseId,
-      target_band: targetBand || "6.5",
-      group_name: groupName || "Self-Paced",
-      enrollment_expiry: expiryDate,
-    })
-    .eq("id", studentId);
-
-  if (profileError) {
-    console.error("Direct enrollment profile error:", profileError);
-    return { error: "Failed to enroll student." };
-  }
-
-  const { error: reqError } = await adminClient
-    .from("enrollment_requests")
-    .insert({
-      student_id: studentId,
-      course_id: courseId,
-      target_band: targetBand || "6.5",
-      status: "approved",
-      expires_at: expiryDate,
-      additional_message: paymentNotes ? `[DIRECT ENROLLMENT NOTE]: ${paymentNotes}` : "Direct admin enrollment",
-    });
-
-  if (reqError) {
-    console.error("Direct enrollment request insert error:", reqError);
-  }
-
-  revalidatePath("/admin/enrollments");
-  return { success: true };
 }

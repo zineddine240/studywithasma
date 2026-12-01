@@ -8,7 +8,6 @@ import {
   ChevronRight,
   FileText,
   Download,
-  UploadCloud,
 } from "lucide-react";
 import { SectionHeader } from "@/components/portal/shared/SectionHeader";
 import { StatusBadge } from "@/components/portal/shared/StatusBadge";
@@ -17,27 +16,32 @@ import { VideoPlayer } from "@/components/portal/recorded-lessons/VideoPlayer";
 import { BunnyVideoPlayer } from "@/components/portal/shared/BunnyVideoPlayer";
 import { createClient } from "@/utils/supabase/server";
 import { MarkCompletedButton } from "@/components/portal/recorded-lessons/MarkCompletedButton";
+import { fetchBunnyVideoStatus } from "@/lib/bunny-server";
+import { formatVideoDuration } from "@/lib/utils/bunny";
+import {
+  buildCourseLessonsOrFilter,
+  getStudentCourseAccess,
+  lessonBelongsToCourse,
+} from "@/lib/portal/recorded-lessons";
 
 export default async function RecordedLessonDetailsPage({
   params,
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const resolvedParams = await params;
-  const id = resolvedParams.id;
+  const { id } = await params;
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // Fetch current lesson
   const { data: lesson, error } = await supabase
     .from("recorded_lessons")
     .select(
       `
       *,
       module:modules(name)
-    `,
+    `
     )
     .eq("id", id)
     .single();
@@ -46,40 +50,80 @@ export default async function RecordedLessonDetailsPage({
     notFound();
   }
 
-  // Fetch adjacent lessons ordered by created_at ascending to find prev/next.
-  const { data: allLessons } = await supabase
-    .from("recorded_lessons")
-    .select("id, title")
-    .order("created_at", { ascending: true });
+  // Enforce Assigned Course access for students
+  let enrolledCourseId: string | null = null;
+  let moduleIds: string[] = [];
+  if (user) {
+    const access = await getStudentCourseAccess(supabase, user.id);
+    enrolledCourseId = access.enrolledCourseId;
+    moduleIds = access.moduleIds;
 
-  let prevLesson = null;
-  let nextLesson = null;
-  if (allLessons) {
-    const currentIndex = allLessons.findIndex((l) => l.id === id);
-    if (currentIndex > 0) prevLesson = allLessons[currentIndex - 1];
-    if (currentIndex < allLessons.length - 1)
-      nextLesson = allLessons[currentIndex + 1];
+    const isAdminOrTeacher = access.role === "admin" || access.role === "teacher";
+    if (!isAdminOrTeacher && !lessonBelongsToCourse(lesson, enrolledCourseId, moduleIds)) {
+      notFound();
+    }
+  } else {
+    notFound();
   }
 
-  // Check progress
-  let isCompleted = false;
-  let status = "Not Started";
-  if (user) {
-    const { data: progress } = await supabase
-      .from("lesson_progress")
-      .select("is_completed, progress_percent")
-      .eq("student_id", user.id)
-      .eq("lesson_id", id)
-      .single();
+  // Fetch adjacent lessons scoped strictly to the student's assigned course
+  let prevLesson: { id: string; title: string } | null = null;
+  let nextLesson: { id: string; title: string } | null = null;
+  if (enrolledCourseId) {
+    const orFilter = buildCourseLessonsOrFilter(enrolledCourseId, moduleIds);
+    const { data: allLessons } = await supabase
+      .from("recorded_lessons")
+      .select("id, title")
+      .or(orFilter)
+      .order("created_at", { ascending: true });
 
-    if (progress) {
-      if (progress.is_completed) {
-        isCompleted = true;
-        status = "Completed";
-      } else if (progress.progress_percent > 0) {
-        status = "In Progress";
+    if (allLessons) {
+      const currentIndex = allLessons.findIndex((l) => l.id === id);
+      if (currentIndex > 0) prevLesson = allLessons[currentIndex - 1];
+      if (currentIndex >= 0 && currentIndex < allLessons.length - 1) {
+        nextLesson = allLessons[currentIndex + 1];
       }
     }
+  }
+
+  // Check real progress
+  let isCompleted = false;
+  let status = "Not Started";
+  const { data: progress } = await supabase
+    .from("lesson_progress")
+    .select("is_completed, progress_percent")
+    .eq("student_id", user.id)
+    .eq("lesson_id", id)
+    .single();
+
+  if (progress) {
+    if (progress.is_completed) {
+      isCompleted = true;
+      status = "Completed";
+    } else if (progress.progress_percent > 0) {
+      status = "In Progress";
+    }
+  }
+
+  // Resolve real duration from Bunny Stream API if Bunny video
+  let durationText: string | null = null;
+  if (lesson.video_provider === "bunny" && lesson.bunny_video_id) {
+    const bunnyInfo = await fetchBunnyVideoStatus(
+      lesson.bunny_library_id,
+      lesson.bunny_video_id
+    );
+    durationText = bunnyInfo ? formatVideoDuration(bunnyInfo.duration) : null;
+  }
+
+  // Fetch real module attachments if lesson belongs to a module
+  let resources: { id: string; title: string; file_url: string }[] = [];
+  if (lesson.module_id) {
+    const { data: attachments } = await supabase
+      .from("module_attachments")
+      .select("id, title, file_url")
+      .eq("module_id", lesson.module_id)
+      .order("created_at", { ascending: false });
+    resources = attachments || [];
   }
 
   const createdDate = new Date(lesson.created_at);
@@ -90,12 +134,9 @@ export default async function RecordedLessonDetailsPage({
   });
   const moduleName = lesson.module
     ? Array.isArray(lesson.module)
-      ? lesson.module[0].name
-      : (lesson.module as any).name
+      ? lesson.module[0]?.name || "General"
+      : (lesson.module as any).name || "General"
     : "General";
-
-  const resources: any[] = [];
-  const homework: any = null;
 
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-8">
@@ -138,10 +179,12 @@ export default async function RecordedLessonDetailsPage({
             </h1>
 
             <div className="flex flex-wrap items-center gap-6 text-sm font-semibold text-muted-foreground pb-6 border-b border-border">
-              <div className="flex items-center gap-1.5">
-                <Clock className="w-4 h-4 text-primary" />
-                {lesson.duration || "45 min"}
-              </div>
+              {durationText && (
+                <div className="flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 text-primary" />
+                  {durationText}
+                </div>
+              )}
               <div className="flex items-center gap-1.5">
                 <Calendar className="w-4 h-4 text-primary" />
                 Published: {dateStr}
@@ -149,7 +192,7 @@ export default async function RecordedLessonDetailsPage({
             </div>
           </div>
 
-          {/* Description & Objectives */}
+          {/* Description */}
           <div className="space-y-6">
             <div>
               <h2 className="text-lg font-bold text-foreground mb-2">
@@ -207,7 +250,7 @@ export default async function RecordedLessonDetailsPage({
         <div className="space-y-6">
           <MarkCompletedButton lessonId={id} isCompleted={isCompleted} />
 
-          {/* Resources */}
+          {/* Real Module Resources */}
           {resources.length > 0 && (
             <PortalCard>
               <SectionHeader
@@ -215,63 +258,25 @@ export default async function RecordedLessonDetailsPage({
                 icon={<FileText className="w-5 h-5" />}
               />
               <div className="mt-4 space-y-3">
-                {resources.map((res, i) => (
-                  <div
-                    key={i}
+                {resources.map((res) => (
+                  <a
+                    key={res.id}
+                    href={res.file_url}
+                    target="_blank"
+                    rel="noreferrer"
                     className="flex items-center justify-between p-3 rounded-xl border border-border hover:border-primary/50 transition-colors group bg-card"
                   >
                     <div className="flex items-center gap-3 overflow-hidden">
-                      <div className="bg-red-50 p-1.5 rounded-lg shrink-0">
-                        <FileText className="w-4 h-4 text-red-500" />
+                      <div className="bg-primary/10 p-1.5 rounded-lg shrink-0">
+                        <FileText className="w-4 h-4 text-primary" />
                       </div>
                       <span className="text-sm font-semibold text-foreground truncate">
-                        {res.name}
+                        {res.title}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        className="p-1.5 text-muted-foreground hover:text-primary hover:bg-muted/30 rounded-md transition-colors"
-                        title="View"
-                      >
-                        <FileText className="w-4 h-4" />
-                      </button>
-                      <button
-                        className="p-1.5 text-muted-foreground hover:text-primary hover:bg-muted/30 rounded-md transition-colors"
-                        title="Download"
-                      >
-                        <Download className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
+                    <Download className="w-4 h-4 text-muted-foreground group-hover:text-primary shrink-0" />
+                  </a>
                 ))}
-              </div>
-            </PortalCard>
-          )}
-
-          {/* Homework */}
-          {homework && (
-            <PortalCard>
-              <SectionHeader
-                title="Homework"
-                icon={<UploadCloud className="w-5 h-5" />}
-              />
-              <div className="mt-2">
-                <h4 className="font-bold text-foreground mb-2">
-                  {homework.title}
-                </h4>
-                <p className="text-sm text-muted-foreground mb-4 leading-relaxed">
-                  {homework.instructions}
-                </p>
-                <div className="bg-red-50 border border-red-100 rounded-lg p-2.5 mb-4 text-xs font-bold text-red-700 flex justify-center">
-                  Due: {homework.dueDate}
-                </div>
-                <Link
-                  href="/student-portal/homework"
-                  className="w-full flex items-center justify-center gap-2 bg-card text-card-foreground py-2.5 rounded-xl text-sm font-bold border border-border hover:bg-muted transition-colors"
-                >
-                  <UploadCloud className="w-4 h-4" />
-                  Submit Homework
-                </Link>
               </div>
             </PortalCard>
           )}

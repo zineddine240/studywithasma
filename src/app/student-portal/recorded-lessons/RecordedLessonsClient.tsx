@@ -20,11 +20,13 @@ import Link from "next/link";
 interface RecordedLessonsClientProps {
   lessons: RecordedLessonData[];
   continueWatchingLesson: RecordedLessonData | null;
+  availableModules: string[];
 }
 
 export default function RecordedLessonsClient({
   lessons,
   continueWatchingLesson,
+  availableModules,
 }: RecordedLessonsClientProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [moduleFilter, setModuleFilter] = useState("All Modules");
@@ -84,9 +86,11 @@ export default function RecordedLessonsClient({
                     <span className="text-xs font-bold text-primary uppercase tracking-wide">
                       {continueWatchingLesson.module}
                     </span>
-                    <span className="text-xs font-semibold text-muted-foreground">
-                      {continueWatchingLesson.duration}
-                    </span>
+                    {continueWatchingLesson.duration && (
+                      <span className="text-xs font-semibold text-muted-foreground">
+                        {continueWatchingLesson.duration}
+                      </span>
+                    )}
                   </div>
                   <h3 className="text-xl font-bold text-foreground mb-3">
                     {continueWatchingLesson.title}
@@ -130,18 +134,22 @@ export default function RecordedLessonsClient({
             ) : (
               <div className="text-center py-12 bg-muted/50 rounded-2xl border border-dashed border-border">
                 <p className="text-muted-foreground font-medium">
-                  No recorded lessons match your search criteria.
+                  {lessons.length === 0
+                    ? "No recorded lessons are available for your assigned course yet."
+                    : "No recorded lessons match your search criteria."}
                 </p>
-                <button
-                  onClick={() => {
-                    setSearchQuery("");
-                    setModuleFilter("All Modules");
-                    setStatusFilter("All Lessons");
-                  }}
-                  className="mt-4 text-primary font-bold hover:underline"
-                >
-                  Clear filters
-                </button>
+                {lessons.length > 0 && (
+                  <button
+                    onClick={() => {
+                      setSearchQuery("");
+                      setModuleFilter("All Modules");
+                      setStatusFilter("All Lessons");
+                    }}
+                    className="mt-4 text-primary font-bold hover:underline"
+                  >
+                    Clear filters
+                  </button>
+                )}
               </div>
             )}
           </section>
@@ -152,7 +160,7 @@ export default function RecordedLessonsClient({
           <div className="bg-card p-5 rounded-2xl border border-border shadow-sm sticky top-24">
             <h3 className="font-bold text-foreground flex items-center gap-2 mb-4">
               <Filter className="w-5 h-5 text-primary" />
-              Search & Filters
+              Search &amp; Filters
             </h3>
 
             <div className="space-y-4">
@@ -162,7 +170,7 @@ export default function RecordedLessonsClient({
                   Search
                 </label>
                 <div className="relative">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#94A3B8]" />
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                   <input
                     type="text"
                     placeholder="Search lessons..."
@@ -173,25 +181,27 @@ export default function RecordedLessonsClient({
                 </div>
               </div>
 
-              {/* Module Filter */}
+              {/* Module Filter (dynamic from real DB modules) */}
               <div>
                 <label className="block text-xs font-bold text-muted-foreground uppercase tracking-wide mb-2">
                   Module
                 </label>
                 <Select
                   value={moduleFilter}
-                  onValueChange={(val) => setModuleFilter(val || "")}
+                  onValueChange={(val) => setModuleFilter(val || "All Modules")}
                 >
                   <SelectTrigger className="w-full h-11 px-4 rounded-xl border text-sm font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-all">
-                    <SelectValue placeholder="Select module" />
+                    <SelectValue placeholder="All Modules">
+                      {(val: string) => val || "All Modules"}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="All Modules">All Modules</SelectItem>
-                    <SelectItem value="Introduction">Introduction</SelectItem>
-                    <SelectItem value="Listening">Listening</SelectItem>
-                    <SelectItem value="Reading">Reading</SelectItem>
-                    <SelectItem value="Writing">Writing</SelectItem>
-                    <SelectItem value="Speaking">Speaking</SelectItem>
+                    {availableModules.map((modName) => (
+                      <SelectItem key={modName} value={modName}>
+                        {modName}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -203,10 +213,12 @@ export default function RecordedLessonsClient({
                 </label>
                 <Select
                   value={statusFilter}
-                  onValueChange={(val) => setStatusFilter(val || "")}
+                  onValueChange={(val) => setStatusFilter(val || "All Lessons")}
                 >
                   <SelectTrigger className="w-full h-11 px-4 rounded-xl border text-sm font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-all">
-                    <SelectValue placeholder="Select status" />
+                    <SelectValue placeholder="All Lessons">
+                      {(val: string) => val || "All Lessons"}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="All Lessons">All Lessons</SelectItem>

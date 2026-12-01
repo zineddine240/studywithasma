@@ -4,11 +4,14 @@ import EnrollmentDashboard from "./EnrollmentDashboard";
 import { getPagination, getTotalPages } from "@/lib/utils/pagination";
 
 export default async function AdminEnrollmentsPage(props: {
-  searchParams: Promise<{ page?: string; status?: string }>;
+  searchParams: Promise<{ page?: string; status?: string; q?: string }>;
 }) {
   const searchParams = await props.searchParams;
-  const page = searchParams.page ? parseInt(searchParams.page, 10) : 1;
+  const rawPage = searchParams.page ? parseInt(searchParams.page, 10) : 1;
+  const page = Number.isNaN(rawPage) || rawPage < 1 ? 1 : rawPage;
   const currentStatus = searchParams.status || "all";
+  const rawQuery = (searchParams.q || "").trim();
+  const safeQuery = rawQuery.replace(/[,()]/g, " ").trim();
   const { from, to, limit } = getPagination(page, 10);
 
   const supabase = await createClient();
@@ -70,7 +73,45 @@ export default async function AdminEnrollmentsPage(props: {
     rejected: rejectedCount || 0,
   };
 
-  // Fetch enrollment requests with related profiles and courses filtered by current status tab
+  // Resolve matching student & course IDs when searching
+  let searchOrConditions: string[] = [];
+  if (safeQuery.length > 0) {
+    const pattern = `%${safeQuery}%`;
+    const [{ data: matchedProfiles }, { data: matchedCourses }] = await Promise.all([
+      supabase
+        .from("profiles")
+        .select("id")
+        .or(
+          [
+            `full_name.ilike.${pattern}`,
+            `email.ilike.${pattern}`,
+            `phone.ilike.${pattern}`,
+            `country.ilike.${pattern}`,
+            `group_name.ilike.${pattern}`,
+            `target_band.ilike.${pattern}`,
+          ].join(",")
+        )
+        .limit(500),
+      supabase
+        .from("courses")
+        .select("id")
+        .ilike("title", pattern)
+        .limit(50),
+    ]);
+
+    const studentIds = (matchedProfiles || []).map((p) => p.id);
+    const courseIds = (matchedCourses || []).map((c) => c.id);
+
+    searchOrConditions.push(`target_band.ilike.${pattern}`);
+    if (studentIds.length > 0) {
+      searchOrConditions.push(`student_id.in.(${studentIds.join(",")})`);
+    }
+    if (courseIds.length > 0) {
+      searchOrConditions.push(`course_id.in.(${courseIds.join(",")})`);
+    }
+  }
+
+  // Fetch enrollment requests with related profiles and courses filtered by current status tab & search
   let query = supabase.from("enrollment_requests").select(
     `
       *,
@@ -79,6 +120,10 @@ export default async function AdminEnrollmentsPage(props: {
     `,
     { count: "exact" }
   );
+
+  if (searchOrConditions.length > 0) {
+    query = query.or(searchOrConditions.join(","));
+  }
 
   if (currentStatus === "pending") {
     query = query.eq("status", "pending");
@@ -122,8 +167,10 @@ export default async function AdminEnrollmentsPage(props: {
         allCohorts={allCohorts || []}
         currentPage={page}
         totalPages={totalPages}
+        totalMatches={effectiveCount}
         counts={counts}
         currentStatus={currentStatus}
+        currentQuery={rawQuery}
       />
     </div>
   );

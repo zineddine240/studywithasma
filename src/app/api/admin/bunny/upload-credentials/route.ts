@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
+import { BUNNY_STREAM_API_KEY, BUNNY_STREAM_LIBRARY_ID } from "@/utils/env";
 import crypto from "crypto";
 
 export const runtime = "nodejs";
@@ -30,15 +31,8 @@ export async function POST(req: Request) {
     const collectionId = body.collectionId; // Optional
 
     // 3. Load Environment Variables
-    const libraryId = process.env.BUNNY_STREAM_LIBRARY_ID;
-    const apiKey = process.env.BUNNY_STREAM_API_KEY;
-
-    if (!libraryId || !apiKey) {
-      return NextResponse.json(
-        { error: "Bunny Stream is not configured on the server." },
-        { status: 500 }
-      );
-    }
+    const libraryId = BUNNY_STREAM_LIBRARY_ID();
+    const apiKey = BUNNY_STREAM_API_KEY();
 
     // 4. Create Video Object on Bunny Stream
     const createRes = await fetch(`https://video.bunnycdn.com/library/${libraryId}/videos`, {
