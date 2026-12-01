@@ -1,7 +1,8 @@
-import { Clock, PlayCircle } from "lucide-react";
+import { Clock } from "lucide-react";
 import { PortalCard } from "../shared/PortalCard";
 import { SectionHeader } from "../shared/SectionHeader";
 import { StatusBadge } from "../shared/StatusBadge";
+import { LessonThumbnail } from "../recorded-lessons/LessonThumbnail";
 import { createClient } from "@/utils/supabase/server";
 import Link from "next/link";
 import { enrichLessonsWithBunnyMetadata } from "@/lib/bunny-server";
@@ -99,7 +100,11 @@ export async function RecentLessonsList() {
               className="flex items-start gap-4 p-4 rounded-xl border border-border hover:border-primary/50 transition-colors group bg-card"
             >
               <div className="relative w-24 aspect-video bg-muted/50 rounded-lg overflow-hidden shrink-0 flex items-center justify-center">
-                <PlayCircle className="w-8 h-8 text-muted-foreground group-hover:text-primary transition-colors" />
+                <LessonThumbnail
+                  src={lesson.thumbnailUrl}
+                  alt={lesson.title}
+                  iconSizeClassName="w-7 h-7"
+                />
               </div>
 
               <div className="grow min-w-0">

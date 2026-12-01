@@ -6,6 +6,7 @@ import {
   RecordedLessonCard,
   RecordedLessonData,
 } from "@/components/portal/recorded-lessons/RecordedLessonCard";
+import { LessonThumbnail } from "@/components/portal/recorded-lessons/LessonThumbnail";
 import { SectionHeader } from "@/components/portal/shared/SectionHeader";
 import { ProgressBar } from "@/components/portal/shared/ProgressBar";
 import {
@@ -70,8 +71,12 @@ export default function RecordedLessonsClient({
                 icon={<PlayCircle className="w-5 h-5" />}
               />
               <div className="bg-muted/30 rounded-2xl border border-border p-5 sm:p-6 flex flex-col sm:flex-row items-center gap-6">
-                <div className="relative aspect-video w-full sm:w-48 bg-slate-900 rounded-xl overflow-hidden shrink-0 flex items-center justify-center">
-                  <PlayCircle className="w-10 h-10 text-white/80" />
+                <div className="relative aspect-video w-full sm:w-48 bg-slate-900 rounded-xl overflow-hidden shrink-0 flex items-center justify-center group">
+                  <LessonThumbnail
+                    src={continueWatchingLesson.thumbnailUrl}
+                    alt={continueWatchingLesson.title}
+                    iconSizeClassName="w-10 h-10"
+                  />
                   <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-black/40">
                     <div
                       className="h-full bg-primary"

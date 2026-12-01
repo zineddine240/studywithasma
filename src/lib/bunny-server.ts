@@ -10,7 +10,8 @@ export interface BunnyVideoStatusResult {
   duration: number;
   availableResolutions: string | null;
   mappedStatus: MappedVideoStatus;
-  thumbnailUrl: string;
+  thumbnailUrl: string | null;
+  thumbnailCount: number;
 }
 
 /**
@@ -65,6 +66,10 @@ export async function fetchBunnyVideoStatus(
 
     const videoData = await res.json();
     const mappedStatus = mapBunnyStatusToVideoStatus(videoData);
+    const thumbnailCount = typeof videoData.thumbnailCount === "number" ? videoData.thumbnailCount : 0;
+    const rawThumbUrl = typeof videoData.thumbnailUrl === "string" && videoData.thumbnailUrl.trim()
+      ? videoData.thumbnailUrl.trim()
+      : null;
 
     return {
       status: videoData.status,
@@ -72,7 +77,11 @@ export async function fetchBunnyVideoStatus(
       duration: videoData.length ?? 0,
       availableResolutions: videoData.availableResolutions ?? null,
       mappedStatus,
-      thumbnailUrl: `https://vz-${resolvedLibraryId}.b-cdn.net/${videoId}/thumbnail.jpg`,
+      thumbnailCount,
+      thumbnailUrl:
+        rawThumbUrl && (thumbnailCount > 0 || mappedStatus === "ready" || videoData.status === 3)
+          ? rawThumbUrl
+          : null,
     };
   } catch (err) {
     console.error("Failed to fetch Bunny video status:", err);
@@ -149,13 +158,10 @@ export async function enrichLessonsWithBunnyMetadata<
           lesson.bunny_video_id
         );
         const formatted = info ? formatVideoDuration(info.duration) : null;
-        const isReady = info
-          ? info.mappedStatus === "ready"
-          : lesson.video_status === "ready";
         return {
           ...lesson,
           resolvedDuration: formatted || lesson.duration || null,
-          thumbnailUrl: info && isReady ? info.thumbnailUrl : null,
+          thumbnailUrl: info?.thumbnailUrl || null,
         };
       }
 

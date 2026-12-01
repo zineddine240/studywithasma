@@ -1,12 +1,10 @@
-"use client";
-
-import { useState } from "react";
 import { PlayCircle, Clock, Calendar, CheckCircle2 } from "lucide-react";
 import {
   StatusBadge,
   StatusType,
 } from "@/components/portal/shared/StatusBadge";
 import { ProgressBar } from "@/components/portal/shared/ProgressBar";
+import { LessonThumbnail } from "@/components/portal/recorded-lessons/LessonThumbnail";
 import Link from "next/link";
 
 export interface RecordedLessonData {
@@ -24,9 +22,6 @@ export interface RecordedLessonData {
 export function RecordedLessonCard({ lesson }: { lesson: RecordedLessonData }) {
   const isCompleted = lesson.status === "Completed";
   const isInProgress = lesson.status === "In Progress";
-  const [thumbFailed, setThumbFailed] = useState(false);
-
-  const showThumb = Boolean(lesson.thumbnailUrl && !thumbFailed);
 
   return (
     <div className="flex flex-col bg-card rounded-2xl border border-border hover:border-primary/50 transition-all overflow-hidden group">
@@ -35,17 +30,7 @@ export function RecordedLessonCard({ lesson }: { lesson: RecordedLessonData }) {
         href={`/student-portal/recorded-lessons/${lesson.id}`}
         className="block relative aspect-video bg-muted/50 overflow-hidden"
       >
-        {showThumb && (
-          <img
-            src={lesson.thumbnailUrl!}
-            alt={lesson.title}
-            onError={() => setThumbFailed(true)}
-            className="w-full h-full object-cover"
-          />
-        )}
-        <div className="absolute inset-0 flex items-center justify-center bg-black/10 group-hover:bg-black/25 transition-colors">
-          <PlayCircle className="w-12 h-12 text-white opacity-90 drop-shadow-md group-hover:scale-110 transition-transform" />
-        </div>
+        <LessonThumbnail src={lesson.thumbnailUrl} alt={lesson.title} />
         <div className="absolute top-3 left-3">
           <span className="text-xs font-bold text-primary bg-background/90 backdrop-blur-sm px-2 py-1 rounded-md uppercase tracking-wide">
             {lesson.module}
